@@ -14,7 +14,7 @@ module cpu(
     output wire [2:0] out, // wacky pins apparently used by the controller/expansion port
     output wire oe1, // Enable controller 1
     output wire oe2, // Enable controller 2
-    output wire rw, // readwritepin, 0 for write
+    output wire rw, // readwritepin, 1 for write, 0 for read
     output wire m2 // no clue
 
 );
@@ -30,6 +30,8 @@ module cpu(
     wire pc_increment;
     wire [3:0] step;
     wire instruction_done;
+    wire enable_memory_controller;
+    wire update_memory_controller_address;
 
     instruction_register ir (
         .clk (clk),
@@ -47,18 +49,96 @@ module cpu(
         .count (step)
     );
 
+    memory_controller mem_ctrl (
+        .clk (clk),
+        .rst (rst),
+        .update_address (update_memory_controller_address),
+        .en (enable_memory_controller),
+        .read_write (rw),
+        .data_bus (data)
+    );
+
+
+    // LDA immediate must operate in 4 cycles
+
+    always @(posedge clk) begin
+        if(opcode[1:0] == 2'b01) begin
+            // fetch value using memory controller, then run operation with data bus in
+            if (step == 4'b0000) begin
+                pc_increment <= 1'b1;
+            end
+            else if (step <= 4'b1000) begin
+                // fetch value from memory
+                case( opcode[4:2])
+                    3'b000: begin
+                        case (step)
+                            4'b0001: begin
+                                load_accumulator <= 1'b1;
+                            end
+                            4'b0010: begin
+                                pc_increment <= 1'b1;
+                                
+                            end
+                            4'b0011: begin
+                                instruction_done <= 1'b1;
+                                t0_fetch_enable <= 1'b1;
+                                
+                            end
+                            
+                        
+                        endcase
+
+                    end // Immediate
+                    3'b001: begin
+                        // if (step[1] ^ step[0]) begin
+                        //     update_memory_controller_address <= 1'b1;
+                        //     pc_increment <= 1'b1;
+                        // end 
+                        // else begin
+                        //     rw <= 1'b0; // read
+                        //     load_accumulator <= 1'b1;
+                        //end
+                        //
+                    end // Zero Page
+                    3'b010: begin
+
+                    end // Indexed-X
+                    3'b011: begin
+
+                    end // Absolute
+                    3'b100: begin
+
+                    end // Indexed-Y
+                    3'b101: begin
+
+                    end // Absolute-Y
+                    3'b110: begin
+
+                    end // Indirect-X
+                    3'b111: begin
+
+                    end // Indirect-Y
+                endcase
+            end
+        end
+    end
+
     // NOTE: to avoid the satanic dual-cycle architecture of the NES, every instruction will take 2x cycles to operate
     // To account for this, the processor will run at twice the refresh rate
 
-
+    // #region Instruction Set
     // No Operation
     
     localparam OP_NOP = 8'hEA; // 1 Byte, 2 Cycles
 
 
     //#################################################################
-    //                          ACCESS
+    // #region                  ACCESS
     //#################################################################
+
+    // pattern appears to be such:
+    //  - In cases where 8 adressing modes are possible, bit 1 is 0 and bit0 is 1 (pattern is XXX###01)
+
 
     // LDA, A <- M, modifies: N, Z
     localparam OP_LDA_IMM  = 8'hA9; // 2 Byte, 2 Cycles
@@ -85,6 +165,7 @@ module cpu(
     localparam OP_LDY_ABSX = 8'hBC; // 3 Byte, 4+ Cycles
 
     // STA, M <- A, modifies: None
+    localparam OP_STA_IMM  = 8'h89; // 2 Byte, 2 Cycles, does nothing
     localparam OP_STA_ZP   = 8'h85; // 2 Byte, 3 Cycles
     localparam OP_STA_ZPX  = 8'h95; // 2 Byte, 4 Cycles
     localparam OP_STA_ABS  = 8'h8D; // 3 Byte, 4 Cycles
@@ -102,9 +183,9 @@ module cpu(
     localparam OP_STY_ZP  = 8'h84; // 2 Byte, 3 Cycles
     localparam OP_STY_ZPX = 8'h94; // 2 Byte, 4 Cycles
     localparam OP_STY_ABS = 8'h8C; // 3 Byte, 4 Cycles
-
+    //#endregion
     //#################################################################
-    //                         TRANSFER
+    // #region                  TRANSFER
     //#################################################################
 
     // TAX, X <- A, modifies: N, Z
@@ -119,9 +200,9 @@ module cpu(
     // TYA, A <- Y, modifies: N, Z
     localparam OP_TYA = 8'h98; // 1 Byte, 2 Cycles
 
-
+    // #endregion
     //#################################################################
-    //                         ARITHMETIC
+    // #region                  ARITHMETIC
     //#################################################################
 
     // ADC, A = A + value + C. modifies: C, Z, V, N
@@ -168,9 +249,9 @@ module cpu(
     // DEY, Y = Y - 1, modifies Z, N
     localparam OP_DEY = 8'h88; // 1 Bytes, 2 Cycles
 
-
+    // #endregion
     //#################################################################
-    //                          SHIFT
+    // #region                  SHIFT
     //#################################################################
     
     // ASL, [carry value [7:0] 0] << 1, modifies: C, N, Z
@@ -201,9 +282,9 @@ module cpu(
     localparam OP_ROR_ABS = 8'h6E;  // 3 Byte, 6 Cycles
     localparam OP_ROR_ABSX = 8'h7E; // 3 Byte, 7 Cycles
 
-
+    // #endregion
     //#################################################################
-    //                       BITWISE LOGIC
+    // #region                BITWISE LOGIC
     //#################################################################
     
     // AND, A = A & value, modifies Z, N
@@ -265,8 +346,9 @@ module cpu(
     localparam OP_CPY_ZP  = 8'hC4; // 2 Byte, 3 Cycles
     localparam OP_CPY_ABS = 8'hCC; // 3 Byte, 4 Cycles
 
+    // #endregion
     //#################################################################
-    //                           BRANCH
+    // #region                   BRANCH
     //#################################################################
 
     // PC = PC + 2 + memory
@@ -294,84 +376,83 @@ module cpu(
     // BVS, Branch if Overflow Set (V = 1), modifies: None
     localparam OP_BVS = 8'h70; // 2 Byte, 2+ Cycles
 
+   // #endregion
+    //#################################################################
+    //  #region                  JUMP
+    //#################################################################
 
+    // JMP, Jump to Address (PC = address), modifies: None
+    localparam OP_JMP_ABS = 8'h4C; // 3 Bytes, 3 Cycles (Absolute)
+    localparam OP_JMP_IND = 8'h6C; // 3 Bytes, 5 Cycles (Indirect)
 
-   //#################################################################
-   //                            JUMP
-   //#################################################################
+    // JSR, Jump to Subroutine (Push return address, PC = address), modifies: None
+    localparam OP_JSR = 8'h20; // 3 Bytes, 6 Cycles
 
-   // JMP, Jump to Address (PC = address), modifies: None
-   localparam OP_JMP_ABS = 8'h4C; // 3 Bytes, 3 Cycles (Absolute)
-   localparam OP_JMP_IND = 8'h6C; // 3 Bytes, 5 Cycles (Indirect)
+    // RTS, Return from Subroutine (PC = popped address + 1), modifies: None
+    localparam OP_RTS = 8'h60; // 1 Byte, 6 Cycles
 
-   // JSR, Jump to Subroutine (Push return address, PC = address), modifies: None
-   localparam OP_JSR = 8'h20; // 3 Bytes, 6 Cycles
+    // BRK, Force Interrupt (Push PC and P, PC = IRQ vector), modifies: I
+    localparam OP_BRK = 8'h00; // 2 Bytes (1 opcode + 1 padding), 7 Cycles
 
-   // RTS, Return from Subroutine (PC = popped address + 1), modifies: None
-   localparam OP_RTS = 8'h60; // 1 Byte, 6 Cycles
+    // RTI, Return from Interrupt (Pull P and PC), modifies: P (processor status)
+    localparam OP_RTI = 8'h40; // 1 Byte, 6 Cycles
 
-   // BRK, Force Interrupt (Push PC and P, PC = IRQ vector), modifies: I
-   localparam OP_BRK = 8'h00; // 2 Bytes (1 opcode + 1 padding), 7 Cycles
+    //#endregion
+    //#################################################################
+    // #region                   STACK
+    //#################################################################
 
-   // RTI, Return from Interrupt (Pull P and PC), modifies: P (processor status)
-   localparam OP_RTI = 8'h40; // 1 Byte, 6 Cycles
+    // PHA, Push Accumulator onto Stack, modifies: None
+    localparam OP_PHA = 8'h48; // 1 Byte, 3 Cycles
 
+    // PLA, Pull Accumulator from Stack, modifies: N, Z
+    localparam OP_PLA = 8'h68; // 1 Byte, 4 Cycles
 
-   //#################################################################
-   //                            STACK
-   //#################################################################
+    // PHP, Push Processor Status onto Stack, modifies: None
+    localparam OP_PHP = 8'h08; // 1 Byte, 3 Cycles
 
-   // PHA, Push Accumulator onto Stack, modifies: None
-   localparam OP_PHA = 8'h48; // 1 Byte, 3 Cycles
+    // PLP, Pull Processor Status from Stack, modifies: P (processor status)
+    localparam OP_PLP = 8'h28; // 1 Byte, 4 Cycles
 
-   // PLA, Pull Accumulator from Stack, modifies: N, Z
-   localparam OP_PLA = 8'h68; // 1 Byte, 4 Cycles
+    // TXS, Transfer X Register to Stack Pointer (SP = X), modifies: None
+    localparam OP_TXS = 8'h9A; // 1 Byte, 2 Cycles
 
-   // PHP, Push Processor Status onto Stack, modifies: None
-   localparam OP_PHP = 8'h08; // 1 Byte, 3 Cycles
+    // TSX, Transfer Stack Pointer to X Register (X = SP), modifies: N, Z
+    localparam OP_TSX = 8'hBA; // 1 Byte, 2 Cycles
 
-   // PLP, Pull Processor Status from Stack, modifies: P (processor status)
-   localparam OP_PLP = 8'h28; // 1 Byte, 4 Cycles
+    // #endregion
+    //#################################################################
+    // #region                    FLAGS
+    //#################################################################
 
-   // TXS, Transfer X Register to Stack Pointer (SP = X), modifies: None
-   localparam OP_TXS = 8'h9A; // 1 Byte, 2 Cycles
+    // CLC, Clear Carry Flag (C = 0), modifies: C
+    localparam OP_CLC = 8'h18; // 1 Byte, 2 Cycles
 
-   // TSX, Transfer Stack Pointer to X Register (X = SP), modifies: N, Z
-   localparam OP_TSX = 8'hBA; // 1 Byte, 2 Cycles
+    // SEC, Set Carry Flag (C = 1), modifies: C
+    localparam OP_SEC = 8'h38; // 1 Byte, 2 Cycles
 
+    // CLI, Clear Interrupt Disable Flag (I = 0), modifies: I
+    localparam OP_CLI = 8'h58; // 1 Byte, 2 Cycles
 
-   //#################################################################
-   //                           FLAGS
-   //#################################################################
+    // SEI, Set Interrupt Disable Flag (I = 1), modifies: I
+    localparam OP_SEI = 8'h78; // 1 Byte, 2 Cycles
 
-   // CLC, Clear Carry Flag (C = 0), modifies: C
-   localparam OP_CLC = 8'h18; // 1 Byte, 2 Cycles
+    // CLD, Clear Decimal Mode Flag (D = 0), modifies: D
+    localparam OP_CLD = 8'hD8; // 1 Byte, 2 Cycles
 
-   // SEC, Set Carry Flag (C = 1), modifies: C
-   localparam OP_SEC = 8'h38; // 1 Byte, 2 Cycles
+    // SED, Set Decimal Mode Flag (D = 1), modifies: D
+    localparam OP_SED = 8'hF8; // 1 Byte, 2 Cycles
 
-   // CLI, Clear Interrupt Disable Flag (I = 0), modifies: I
-   localparam OP_CLI = 8'h58; // 1 Byte, 2 Cycles
+    // CLV, Clear Overflow Flag (V = 0), modifies: V
+    localparam OP_CLV = 8'hB8; // 1 Byte, 2 Cycles
+    // #endregion
+    //#endregion
 
-   // SEI, Set Interrupt Disable Flag (I = 1), modifies: I
-   localparam OP_SEI = 8'h78; // 1 Byte, 2 Cycles
-
-   // CLD, Clear Decimal Mode Flag (D = 0), modifies: D
-   localparam OP_CLD = 8'hD8; // 1 Byte, 2 Cycles
-
-   // SED, Set Decimal Mode Flag (D = 1), modifies: D
-   localparam OP_SED = 8'hF8; // 1 Byte, 2 Cycles
-
-   // CLV, Clear Overflow Flag (V = 0), modifies: V
-   localparam OP_CLV = 8'hB8; // 1 Byte, 2 Cycles
-
-
-
-
+    
 
 endmodule
 
-module step_counter #(
+module step_counter (
     parameter STEP = 1  // A step counter of width 4 as a result of using twice the cycles
 )(                       // For each instruction
     input wire clk,
@@ -382,13 +463,54 @@ module step_counter #(
 
     always @(posedge clk) begin
         if (rst) begin
-            count <= {4{1'b0}};
+            counter <= {4{1'b0}};
         end else if (en) begin
-            count <= count + STEP[3:0];
+            counter <= counter + STEP[3:0];
         end
     end
 
 endmodule
+
+module memory_controller (
+    input wire clk,
+    input wire rst,
+    input wire update_address,
+    input wire en,
+    input wire read_write, // 0 for read, 1 for write
+    inout wire [7:0] data_bus,
+
+);
+    reg [15:0] address_reg;
+    reg [0] step_counter; // 0 
+
+    always @(posedge clk) begin
+        if (rst) begin
+            step_counter <= 2'b00;
+        end 
+        else if (en) begin
+            if (update_address) begin
+                if (step_counter == 1'b0) begin
+                    // Update address on first step
+                    address_reg[7:0] <= data_bus;
+                    step_counter <= 1'b1;
+                end else if (step_counter == 1'b1) begin
+                    address_reg[15:8] <= data_bus;
+                end
+                
+            end else begin
+                step_counter <= 0;
+                if (read_write == 1'b0) begin
+                    //data_bus <= mem(address);
+                end else begin
+                    //mem(address) <= data_bus;
+                end
+            end
+            
+        end
+    end
+
+endmodule
+
 
 
 module instruction_register (
@@ -408,39 +530,8 @@ module instruction_register (
                 // Force BRK
                 ir_out <= 8'h00;
             end else begin
-                ir_out <= data_bus_in;
+                ir_out <= data;
             end
         end
-    end
-endmodule
-
-
-
-
-
-module adder(
-    input wire cin,
-    input wire [7:0] A,
-    input wire [7:0] B,
-    output reg [7:0] out,
-    output reg [4:0] flags 
-);
-    reg[8:0] add_result;
-    always @(*) begin
-        add_result = A + B + cin;
-        out = add_result[7:0];
-        flags[0] = add_result[8];
-        flags[3] = (add_result == 8'b00000000);
-        flags[4] = (add_result[7]);
-    end
-endmodule
-
-
-module compliment(
-    input wire [7:0] in,
-    output reg [7:0] out
-);
-    always @(*) begin
-        out = ~in;
     end
 endmodule
